@@ -10405,6 +10405,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   ) {
     if (mode !== "cached") return;
     const commonDir = yield* resolveCommonDir;
+    if (commonDir === null) return;
     const lfsObjectsDir = path.join(commonDir, "lfs", "objects");
     const hasCachedObjects = yield* fileSystem.readDirectory(lfsObjectsDir).pipe(
       Effect.map((entries) => entries.length > 0),

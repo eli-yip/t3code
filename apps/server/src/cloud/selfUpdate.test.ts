@@ -6,6 +6,7 @@ import {
   type ManagedPolicyDocument,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -42,6 +43,7 @@ interface HarnessOptions {
   readonly requestUpdate?: ServiceLauncherClient.ServiceLauncherClient["Service"]["requestUpdate"];
   readonly desktopAppUpdate?: DesktopAppUpdate.DesktopAppUpdate["Service"];
   readonly policy?: ManagedPolicyDocument;
+  readonly disableAutoUpdate?: boolean;
 }
 
 // Three full days before the test clock's start, so background staging runs.
@@ -188,9 +190,17 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
     Effect.provideService(HostProcess.Platform, "linux"),
     Effect.provideService(HostProcess.Architecture, "x64"),
     Effect.provide(
-      Layer.merge(
+      Layer.mergeAll(
         ServerConfig.layer({ ...config, mode: options.mode ?? "web" }),
         ManagedPolicy.layerTest(options.policy),
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env:
+              options.disableAutoUpdate === undefined
+                ? { T3CODE_DISABLE_AUTO_UPDATE: "false" }
+                : { T3CODE_DISABLE_AUTO_UPDATE: String(options.disableAutoUpdate) },
+          }),
+        ),
       ),
     ),
   );
@@ -623,4 +633,16 @@ it("a host crosses tracks only to a release that knows its whole database", () =
       databaseMigration: () => undefined,
     }),
   ).toContain("Cannot confirm");
+});
+
+it.layer(NodeServices.layer)("server self update disabled by default", (it) => {
+  it.effect("refuses updates and skips background polling when auto-update is disabled", () =>
+    Effect.gen(function* () {
+      const { selfUpdate, urls } = yield* makeHarness({ disableAutoUpdate: true });
+      const error = yield* selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip);
+      expect(error.reason).toContain("Automatic updates are disabled");
+      yield* TestClock.adjust(Duration.hours(2));
+      expect(urls).toEqual([]);
+    }),
+  );
 });

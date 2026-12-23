@@ -2885,10 +2885,22 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           });
           yield* Effect.gen(function* () {
             const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            const rejectedShared = yield* service
+              .delegateTask(scope, {
+                task: "Reject repositories on shared.",
+                isolation: "shared",
+                repositories: [nested[0]!],
+                mode: "async",
+                clientRequestId: "worktree-git-root-shared-repos-rejected",
+              })
+              .pipe(Effect.result);
+            assert.isTrue(Result.isFailure(rejectedShared));
+
             const result = yield* service
               .delegateTask(scope, {
                 task: "List your folder.",
                 isolation: "worktree",
+                repositories: [nested[0]!],
                 mode: "async",
                 clientRequestId: "worktree-git-root-many-nested",
               })
@@ -2899,8 +2911,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               .workspaceStrategy;
             assert.deepInclude(
               workspaceStrategy,
-              { repositories: nested, discoveredOptional: true },
-              `the child launched without the project's nested repositories: ${JSON.stringify(workspaceStrategy)}`,
+              { repositories: [nested[0]!] },
+              `the child launched without the selected nested repository: ${JSON.stringify(workspaceStrategy)}`,
             );
           }).pipe(
             Effect.provide(
@@ -2950,8 +2962,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                   ThreadLaunchService.ThreadLaunchService.of({
                     ...real,
                     isNonGitProject: () => Effect.succeed(false),
-                    // What the project's task-folder plan offers for its 9 tracked repositories.
-                    childWorktreeRepositories: () => Effect.succeed(nested),
+                    // What the project's task-folder plan offers for its selected repositories.
+                    childWorktreeRepositories: (input) =>
+                      Effect.succeed(input.repositories ?? nested),
                   }),
               }),
             ),

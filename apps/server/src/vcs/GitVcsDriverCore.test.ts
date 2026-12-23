@@ -9303,6 +9303,66 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     );
 
     it.effect(
+      "skips Git LFS smudge by default during createWorktree unless t3.json opts into default",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const pathService = yield* Path.Path;
+          const cwd = yield* makeTmpDir("worktree-lfs-");
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+
+          // Configure a local filter named "lfs" that fails unless GIT_LFS_SKIP_SMUDGE=1 is set.
+          yield* git(cwd, ["config", "filter.lfs.clean", "cat"]);
+          yield* git(cwd, [
+            "config",
+            "filter.lfs.smudge",
+            'sh -c \'if [ "$GIT_LFS_SKIP_SMUDGE" = "1" ]; then cat; else echo "SMUDGE_RAN" >&2; exit 1; fi\'',
+          ]);
+          yield* git(cwd, ["config", "filter.lfs.required", "true"]);
+          yield* fileSystem.writeFileString(
+            pathService.join(cwd, ".gitattributes"),
+            "*.bin filter=lfs\n",
+          );
+          const pointer =
+            "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n";
+          yield* fileSystem.writeFileString(pathService.join(cwd, "asset.bin"), pointer);
+          yield* git(cwd, ["add", ".gitattributes", "asset.bin"]);
+          yield* git(cwd, ["commit", "-m", "add lfs pointer"]);
+
+          const worktreeCached = pathService.join(yield* makeTmpDir("wt-lfs-cached-"), "wt");
+          const createdCached = yield* driver.createWorktree({
+            cwd,
+            path: worktreeCached,
+            refName: initialBranch,
+            newRefName: "feature/lfs-cached",
+          });
+          assert.equal(
+            yield* fileSystem.readFileString(
+              pathService.join(createdCached.worktree.path, "asset.bin"),
+            ),
+            pointer,
+          );
+
+          // Opting into "default" via t3.json restores native smudge filter execution.
+          yield* fileSystem.writeFileString(
+            pathService.join(cwd, "t3.json"),
+            JSON.stringify({ worktreeLfs: "default" }),
+          );
+          const worktreeDefault = pathService.join(yield* makeTmpDir("wt-lfs-default-"), "wt");
+          const defaultResult = yield* driver
+            .createWorktree({
+              cwd,
+              path: worktreeDefault,
+              refName: initialBranch,
+              newRefName: "feature/lfs-default",
+            })
+            .pipe(Effect.exit);
+          assert.equal(defaultResult._tag, "Failure");
+        }),
+    );
+
+    it.effect(
       "keeps generated paths distinct across branch spellings and equal repository basenames",
       () =>
         Effect.gen(function* () {

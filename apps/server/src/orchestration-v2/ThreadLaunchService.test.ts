@@ -954,15 +954,21 @@ it.live(
           });
           yield* Effect.gen(function* () {
             const launches = yield* ThreadLaunch.ThreadLaunchService;
-            // delegate_task has no way to name repositories, so a parent at the project root
-            // must still get a worktree child that holds some of them.
-            const exit = yield* Effect.exit(
+            // Past the 8-repo default cap, a parent at the project root must name target
+            // repositories instead of silently checking out every tracked repository.
+            const refused = yield* Effect.exit(
               launches.childWorktreeRepositories({ projectId, parentWorktreePath: null }),
             );
-            assert.isTrue(Exit.isSuccess(exit), String(exit));
+            assert.isTrue(Exit.isFailure(refused));
+            // Explicit repositories (both project-relative and absolute) narrow the checkout.
+            const selected = yield* launches.childWorktreeRepositories({
+              projectId,
+              parentWorktreePath: null,
+              repositories: [{ path: "repo1" }, { path: repositories[2]! }],
+            });
             assert.deepStrictEqual(
-              Exit.isSuccess(exit) ? exit.value?.map((repository) => repository.path) : null,
-              repositories,
+              selected?.map((repository) => repository.path),
+              [repositories[0], repositories[2]],
             );
             // A layout command chooses its own checkouts from an empty selection.
             yield* fs.writeFileString(
@@ -1028,6 +1034,7 @@ it.live(
             const childRepositories = yield* launches.childWorktreeRepositories({
               projectId,
               parentWorktreePath: null,
+              repositories: repositories.slice(0, 2).map((repository) => ({ path: repository })),
             });
             const launched = yield* launches.launch({
               ...launchInput({
@@ -1037,10 +1044,7 @@ it.live(
                 workspace: {
                   type: "worktree",
                   baseRef: "HEAD",
-                  // As delegate_task passes them for a parent at the project root.
-                  ...(childRepositories === undefined
-                    ? {}
-                    : { repositories: childRepositories, discoveredOptional: true }),
+                  ...(childRepositories === undefined ? {} : { repositories: childRepositories }),
                 },
               }),
               createdBy: "agent",
@@ -1051,7 +1055,7 @@ it.live(
             const worktreePath = settled.thread.worktreePath;
             assert(worktreePath !== null);
             const createdFolder = yield* taskFolders.find(worktreePath);
-            assert.lengthOf(createdFolder?.repositories ?? [], count - 1);
+            assert.lengthOf(createdFolder?.repositories ?? [], 2);
           }).pipe(Effect.provide(fixture.layer));
         }).pipe(Effect.provide(layerTaskFolders));
       }),
