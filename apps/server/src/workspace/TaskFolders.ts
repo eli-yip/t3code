@@ -787,7 +787,7 @@ const make = Effect.gen(function* () {
     } else {
       const selected = new Map<string, ProjectTrackedFolder>();
       for (const requested of input.repositories) {
-        const requestedPath = path.resolve(requested.path);
+        const requestedPath = path.resolve(projectRoot, requested.path);
         const folder = classified.find((candidate) => candidate.path === requestedPath);
         // A submodule comes with its repository's worktree; clients cannot tell one apart.
         if (folder?.submodule === true) continue;

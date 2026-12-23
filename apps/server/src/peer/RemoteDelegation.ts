@@ -386,7 +386,11 @@ const make = Effect.gen(function* () {
           // Shared is explicit so the peer's own new-thread default (possibly worktree) does not apply.
           workspaceStrategy:
             input.isolation === "worktree"
-              ? { type: "worktree" as const, startFromOrigin: true }
+              ? {
+                  type: "worktree" as const,
+                  startFromOrigin: true,
+                  ...(input.repositories === undefined ? {} : { repositories: input.repositories }),
+                }
               : { type: "root" as const },
           message: task,
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,

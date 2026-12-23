@@ -310,13 +310,15 @@ export class ThreadLaunchService extends Context.Service<
     /** True only when the project's folder is known not to be a Git repository. */
     readonly isNonGitProject: (projectId: ProjectId) => Effect.Effect<boolean>;
     /**
-     * The repositories a worktree child gets in a project with several: those of the task folder
-     * at `parentWorktreePath`, else every one, since an agent cannot choose them. Fails when that
-     * leaves none of them.
+     * The repositories a worktree child gets in a project with several: explicit `repositories`
+     * when named, else those of the task folder at `parentWorktreePath`, else the project default
+     * (up to `TASK_FOLDER_DEFAULT_REPOSITORIES_MAX`). Fails fast when none would be included or
+     * when more than 8 repositories are tracked at the project root without an explicit choice.
      */
     readonly childWorktreeRepositories: (input: {
       readonly projectId: ProjectId;
       readonly parentWorktreePath: string | null;
+      readonly repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
     }) => Effect.Effect<ReadonlyArray<{ readonly path: string }> | undefined, TaskFolderError>;
     /**
      * A person's worktree request runs in the folder when the project is a plain folder with no
@@ -2084,6 +2086,16 @@ const make = Effect.gen(function* () {
 
   const childWorktreeRepositories: ThreadLaunchService["Service"]["childWorktreeRepositories"] =
     Effect.fn("ThreadLaunchService.childWorktreeRepositories")(function* (input) {
+      if (input.repositories !== undefined) {
+        const plan = yield* taskFolders.plan({
+          projectId: input.projectId,
+          repositories: input.repositories,
+        });
+        yield* TaskFolders.requireSomeRepository(plan);
+        return plan === null
+          ? undefined
+          : plan.repositories.map((repository) => ({ path: repository.path }));
+      }
       const parentFolder =
         input.parentWorktreePath === null
           ? null
@@ -2097,16 +2109,20 @@ const make = Effect.gen(function* () {
         );
         return repositories;
       }
-      // delegate_task cannot name repositories, so the agent cannot choose them for its child.
-      const plan = yield* taskFolders.plan({ projectId: input.projectId, uncapped: true });
+      const plan = yield* taskFolders.plan({ projectId: input.projectId });
       yield* TaskFolders.requireSomeRepository(plan);
-      // Past the cap, the launch's own default selection would take none of them. A layout
-      // command picks its own checkouts from an empty selection, so it keeps that.
-      return plan !== null &&
+      if (
+        plan !== null &&
         !plan.laysOutFolder &&
-        plan.repositories.length > TASK_FOLDER_DEFAULT_REPOSITORIES_MAX
-        ? plan.repositories.map((repository) => ({ path: repository.path }))
-        : undefined;
+        plan.repositories.length === 0 &&
+        plan.trackedRepositories.length > TASK_FOLDER_DEFAULT_REPOSITORIES_MAX
+      ) {
+        return yield* new TaskFolderError({
+          operation: "plan",
+          detail: `The project tracks ${plan.trackedRepositories.length} repositories, more than the ${TASK_FOLDER_DEFAULT_REPOSITORIES_MAX} a worktree gets by default. Pass repositories: [{ path }] to select the target repositories for this child worktree.`,
+        });
+      }
+      return undefined;
     });
 
   return ThreadLaunchService.of({

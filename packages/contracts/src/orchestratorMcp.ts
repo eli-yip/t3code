@@ -27,6 +27,7 @@ import {
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
+import { PROJECT_TRACKED_FOLDERS_MAX } from "./project.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import {
@@ -205,6 +206,14 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
       description:
         "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
     }),
+  ),
+  repositories: Schema.optional(
+    Schema.Array(Schema.Struct({ path: TrimmedNonEmptyString }))
+      .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
+      .annotate({
+        description:
+          "Only with isolation 'worktree' in a multi-repo project: tracked Git folders to give a worktree (absolute or project-relative paths). Required from the project root when tracking more than 8 repositories.",
+      }),
   ),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({

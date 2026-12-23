@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { GitRefName, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { PROJECT_TRACKED_FOLDERS_MAX } from "./project.ts";
 
 /** Uses the managed worktree folder; handoff detaches the provider, ending this turn and resuming there next run. */
 export const WorktreeMcpHandoffInput = Schema.Struct({
@@ -26,6 +27,14 @@ export const WorktreeMcpHandoffInput = Schema.Struct({
       description:
         "Instructions for the next turn. Omit to continue the current task in the worktree.",
     }),
+  ),
+  repositories: Schema.optional(
+    Schema.Array(Schema.Struct({ path: TrimmedNonEmptyString }))
+      .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
+      .annotate({
+        description:
+          "Tracked Git folders to give a worktree in a multi-repo project (absolute or project-relative paths). Default: all tracked repositories.",
+      }),
   ),
 });
 export type WorktreeMcpHandoffInput = typeof WorktreeMcpHandoffInput.Type;

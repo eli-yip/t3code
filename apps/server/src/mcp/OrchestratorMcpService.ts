@@ -3322,6 +3322,12 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+      if (input.repositories !== undefined && input.isolation !== "worktree") {
+        return yield* failure(
+          "invalid_request",
+          'The "repositories" parameter can only be used with isolation "worktree".',
+        );
+      }
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined
@@ -3394,21 +3400,20 @@ const make = Effect.gen(function* () {
           .childWorktreeRepositories({
             projectId: parent.thread.projectId,
             parentWorktreePath: parent.thread.worktreePath,
+            ...(input.repositories === undefined ? {} : { repositories: input.repositories }),
           })
           .pipe(
             Effect.mapError((error) =>
               failure(
                 "invalid_request",
-                `${error.detail} Use isolation "shared" to work in the parent's folder.`,
+                error.detail.includes("repositories:")
+                  ? `${error.detail} Or use isolation "shared" to work in the parent's folder.`
+                  : `${error.detail} Pass repositories: [{ path }] to select specific repositories, or use isolation "shared" to work in the parent's folder.`,
               ),
             ),
           );
         if (repositories === undefined) return {};
-        // At the project root these are every repository, picked because the agent cannot name
-        // them; a parent's task folder holds ones someone chose.
-        return parent.thread.worktreePath === null
-          ? { repositories, discoveredOptional: true }
-          : { repositories };
+        return { repositories };
       });
       if (
         input.isolation === "worktree" &&
@@ -3465,9 +3470,11 @@ const make = Effect.gen(function* () {
           type: "worktree",
           baseRef: branchAtBase ? branch : base.commitSha,
           startFromOrigin: false,
-          // Past its cap the launch's default selection takes no nested repository. A parent in a
-          // worktree keeps the launch default: its saved selection may name untracked folders.
-          ...(parent.thread.worktreePath === null ? yield* childRepositories() : {}),
+          // Explicit repositories always apply; otherwise a root parent enforces the cap and
+          // a worktree parent keeps the launch default so stale untracked folders don't block it.
+          ...(input.repositories !== undefined || parent.thread.worktreePath === null
+            ? yield* childRepositories()
+            : {}),
         };
       }
       const parentNodeId = parentRun.rootNodeId;
