@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
-import { ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
+import { ThreadEnvMode, WorktreeLfs, WorktreeSubmodules } from "./environment.ts";
 import { ProjectScriptIcon } from "./project.ts";
 import type { ProjectScopedServerSettingKey, ServerSettings } from "./settings.ts";
 
@@ -101,6 +101,12 @@ export const T3ProjectFile = Schema.Struct({
     WorktreeSubmodules.annotate({
       description:
         'How new worktrees populate git submodules: "recursive" (the default) initializes nested submodules too, "top-level" initializes only those declared by this repository, and "none" leaves every submodule empty for a setup script to handle. A project or environment setting in T3 Code overrides this.',
+    }),
+  ),
+  worktreeLfs: Schema.optionalKey(
+    WorktreeLfs.annotate({
+      description:
+        'How new worktrees handle Git LFS files: "cached" (default) skips network smudge downloads during git worktree add and hydrates only objects already in .git/lfs/objects via offline git lfs checkout; "skip" leaves LFS files as pointers; "default" runs normal Git LFS smudge.',
     }),
   ),
   ignoreRepositories: Schema.optionalKey(

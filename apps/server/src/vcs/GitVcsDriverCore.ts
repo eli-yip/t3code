@@ -46,6 +46,7 @@ import {
   trimAsciiWhitespace,
   type VcsCreateWorktreeInput,
   type VcsRef,
+  type WorktreeLfs,
 } from "@t3tools/contracts";
 import { createLegacyTextEncodingDetector } from "@t3tools/shared/filePreview";
 import { isOriginRefShadowedByLocal, refSearchMatcher } from "@t3tools/shared/git";
@@ -10362,6 +10363,78 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return patterns.stdout;
   });
 
+  const parseWorktreeLfsMode = (value: string | undefined): WorktreeLfs | undefined => {
+    const normalized = value?.trim().toLowerCase();
+    return normalized === "cached" || normalized === "skip" || normalized === "default"
+      ? normalized
+      : undefined;
+  };
+
+  const resolveWorktreeLfsMode = Effect.fn("resolveWorktreeLfsMode")(function* (
+    cwd: string,
+    refName: string,
+  ) {
+    // Check working-tree t3.json first so local untracked overrides take effect immediately,
+    // then fall back to the checked-out ref's t3.json, then T3CODE_WORKTREE_LFS, else "cached".
+    const diskProjectFile = yield* fileSystem
+      .readFileString(path.join(cwd, T3_PROJECT_FILE_NAME))
+      .pipe(
+        Effect.map((contents) => parseT3ProjectFile(contents)),
+        Effect.orElseSucceed(() => null),
+      );
+    if (diskProjectFile?.worktreeLfs !== undefined) return diskProjectFile.worktreeLfs;
+    const ref = refName === "-" ? "@{-1}" : refName;
+    const refProjectFile = yield* executeGit(
+      "GitVcsDriver.createWorktree.readProjectFileLfs",
+      cwd,
+      ["show", `${ref}:${T3_PROJECT_FILE_NAME}`],
+      { allowNonZeroExit: true },
+    ).pipe(
+      Effect.map((result) => (result.exitCode === 0 ? parseT3ProjectFile(result.stdout) : null)),
+      Effect.orElseSucceed(() => null),
+    );
+    if (refProjectFile?.worktreeLfs !== undefined) return refProjectFile.worktreeLfs;
+    const hostEnv = yield* HostProcess.Environment;
+    return parseWorktreeLfsMode(hostEnv.T3CODE_WORKTREE_LFS) ?? "cached";
+  });
+
+  const hydrateCachedWorktreeLfs = Effect.fn("hydrateCachedWorktreeLfs")(function* (
+    worktreePath: string,
+    resolveCommonDir: ReturnType<typeof readGitCommonDir>,
+    mode: WorktreeLfs,
+  ) {
+    if (mode !== "cached") return;
+    const commonDir = yield* resolveCommonDir;
+    const lfsObjectsDir = path.join(commonDir, "lfs", "objects");
+    const hasCachedObjects = yield* fileSystem.readDirectory(lfsObjectsDir).pipe(
+      Effect.map((entries) => entries.length > 0),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!hasCachedObjects) return;
+    // `git lfs checkout` never fetches from remotes; it only hydrates objects already in .git/lfs/objects.
+    yield* executeGit(
+      "GitVcsDriver.createWorktree.lfsCheckout",
+      worktreePath,
+      ["lfs", "checkout"],
+      { allowNonZeroExit: true, timeoutMs: null },
+    ).pipe(
+      Effect.tap((result) =>
+        result.exitCode === 0
+          ? Effect.void
+          : Effect.logWarning(
+              "offline git lfs checkout exited non-zero; leaving unhydrated pointers",
+              { worktreePath, exitCode: result.exitCode },
+            ),
+      ),
+      Effect.catch((cause) =>
+        Effect.logWarning("offline git lfs checkout failed; leaving unhydrated pointers", {
+          worktreePath,
+          cause,
+        }),
+      ),
+    );
+  });
+
   // A checkout stamps most files in the second it writes the index, and Git re-reads every file
   // stamped in the index's own second or later ("racily clean") on each status, diff and add.
   // T3's own git calls never rewrite a worktree's index, so refresh it once.
@@ -10800,10 +10873,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const newRefName = input.newRefName;
     // Read sparse patterns before the branch exists so a missing pattern file leaves nothing behind.
     // Older Git still creates worktrees normally, but cannot prove ownership for cancellation.
-    const { rawWorktreePath, sparsePatterns, addHelp } = yield* Effect.all(
+    const { rawWorktreePath, sparsePatterns, worktreeLfsMode, addHelp } = yield* Effect.all(
       {
         rawWorktreePath: resolveWorktreePath,
         sparsePatterns: readWorktreeSparsePatterns(input.cwd, input.refName),
+        worktreeLfsMode: resolveWorktreeLfsMode(input.cwd, input.refName),
         addHelp: newRefName
           ? executeGit(
               "GitVcsDriver.createWorktree.capabilities",
@@ -10890,6 +10964,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             worktreePath = `${basePath}-${suffix}`;
           }
         }
+        const lfsCheckoutEnv: Record<string, string> =
+          worktreeLfsMode === "default" ? {} : { GIT_LFS_SKIP_SMUDGE: "1" };
+        const stockCheckoutEnv = {
+          ...(sparsePatterns === null ? checkoutProgressOptions.env : undefined),
+          ...lfsCheckoutEnv,
+        };
+        const sparseCheckoutEnv = {
+          ...checkoutProgressOptions.env,
+          ...lfsCheckoutEnv,
+        };
         const stockCheckout = executeGitWithStableDiagnostics(
           "GitVcsDriver.createWorktree",
           input.cwd,
@@ -10914,6 +10998,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             appendTruncationMarker: true,
             keepLineCallbacksAfterTruncation: true,
             ...(sparsePatterns === null ? checkoutProgressOptions : {}),
+            ...(Object.keys(stockCheckoutEnv).length > 0 ? { env: stockCheckoutEnv } : {}),
           },
         );
         const sparseCheckout =
@@ -10937,6 +11022,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                     appendTruncationMarker: true,
                     keepLineCallbacksAfterTruncation: true,
                     ...checkoutProgressOptions,
+                    ...(Object.keys(sparseCheckoutEnv).length > 0
+                      ? { env: sparseCheckoutEnv }
+                      : {}),
                   },
                 );
               }).pipe(
@@ -11015,6 +11103,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ),
       ),
     );
+
+    yield* hydrateCachedWorktreeLfs(worktreePath, resolveCommonDir, worktreeLfsMode);
 
     yield* updateWorktreeSubmodules(worktreePath, options);
 
